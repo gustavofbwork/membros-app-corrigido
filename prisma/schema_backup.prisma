@@ -1,0 +1,174 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CLIENTE
+  ADMIN
+}
+
+enum StatusAssinatura {
+  ATIVA
+  PENDENTE
+  CANCELADA
+  EXPIRADA
+}
+
+enum StatusPagamento {
+  PENDENTE
+  APROVADO
+  RECUSADO
+  ESTORNADO
+}
+
+enum MetodoPagamento {
+  PIX
+  CARTAO
+}
+
+enum TipoConteudo {
+  FOTO
+  VIDEO
+}
+
+model Modelo {
+  id                String      @id @default(cuid())
+  nome              String
+  bio               String?
+  chaveFotoCapa     String?     // capa da modelo no R2/S3
+  criadoEm          DateTime    @default(now())
+  atualizadoEm      DateTime    @updatedAt
+
+  planos            ModeloPlano[]
+}
+
+model User {
+  id              String         @id @default(cuid())
+  nome            String
+  email           String         @unique
+  senhaHash       String
+  role            Role           @default(CLIENTE)
+  maiorDeIdade    Boolean        @default(false)
+  bloqueado       Boolean        @default(false)
+  criadoEm        DateTime       @default(now())
+  atualizadoEm    DateTime       @updatedAt
+
+  assinaturas     Assinatura[]
+  pagamentos      Pagamento[]
+  acessos         AcessoEvento[]
+}
+
+// Um "batimento" registrado a cada ~60s enquanto o usuário está com uma
+// página autenticada aberta. É o que sustenta "usuários online" (eventos
+// dos últimos 5 min) e "tempo médio no site" (diferença entre o primeiro e
+// o último evento de cada usuário no dia) — não são números decorativos.
+model AcessoEvento {
+  id        String   @id @default(cuid())
+  userId    String
+  criadoEm  DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, criadoEm])
+  @@index([criadoEm])
+}
+
+model Plano {
+  id                String        @id @default(cuid())
+  nome              String
+  descricao         String?
+  precoCentavos     Int
+  duracaoDias       Int
+  descontoPercentual Float?
+  descontoFixoCentavos Int?
+  promocaoInicio    DateTime?
+  promocaoFim       DateTime?
+  ativo             Boolean       @default(true)
+  chaveCapa         String?       // capa exibida nos cards de plano (R2/S3)
+  criadoEm          DateTime      @default(now())
+
+  conteudos         ConteudoPlano[]
+  modelos           ModeloPlano[]
+  assinaturas       Assinatura[]
+}
+
+model Categoria {
+  id        String      @id @default(cuid())
+  nome      String
+  conteudos Conteudo[]
+}
+
+model Conteudo {
+  id                 String          @id @default(cuid())
+  titulo             String
+  descricao          String?
+  tipo               TipoConteudo
+  chaveArquivo       String          // caminho do arquivo dentro do bucket R2/S3
+  chaveCapa          String?         // caminho da capa dentro do bucket R2/S3
+  categoriaId        String?
+  categoria          Categoria?      @relation(fields: [categoriaId], references: [id])
+  disponivelPreview  Boolean         @default(false) // aparece na aba "Prévias" com código
+  criadoEm           DateTime        @default(now())
+
+  planos             ConteudoPlano[]
+}
+
+// Tabela associativa: quais planos liberam quais conteúdos
+model ConteudoPlano {
+  conteudoId String
+  planoId    String
+  conteudo   Conteudo @relation(fields: [conteudoId], references: [id], onDelete: Cascade)
+  plano      Plano    @relation(fields: [planoId], references: [id], onDelete: Cascade)
+
+  @@id([conteudoId, planoId])
+}
+
+// Tabela associativa: quais planos liberam quais modelos
+model ModeloPlano {
+  modeloId String
+  planoId  String
+  modelo   Modelo @relation(fields: [modeloId], references: [id], onDelete: Cascade)
+  plano    Plano  @relation(fields: [planoId], references: [id], onDelete: Cascade)
+
+  @@id([modeloId, planoId])
+}
+
+model Assinatura {
+  id            String            @id @default(cuid())
+  userId        String?
+  planoId       String
+  status        StatusAssinatura  @default(PENDENTE)
+  inicioEm      DateTime          @default(now())
+  vencimentoEm  DateTime
+  renovacaoAuto Boolean           @default(true)
+  atualizadoEm  DateTime          @updatedAt
+  checkoutToken String?           @unique // usado para vincular a compra ao usuário criado após o pagamento
+
+  user          User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plano         Plano             @relation(fields: [planoId], references: [id])
+  pagamentos    Pagamento[]
+
+  @@index([userId])
+}
+
+model Pagamento {
+  id               String           @id @default(cuid())
+  userId           String?
+  assinaturaId     String?
+  metodo           MetodoPagamento
+  status           StatusPagamento  @default(PENDENTE)
+  valorCentavos    Int
+  idExterno        String?          @unique // id da transação no PushinPay
+  qrCodePix        String?          // código "copia e cola"
+  qrCodeBase64     String?          // imagem do QR code em base64
+  criadoEm         DateTime         @default(now())
+  confirmadoEm     DateTime?
+
+  user             User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assinatura       Assinatura?      @relation(fields: [assinaturaId], references: [id])
+}
